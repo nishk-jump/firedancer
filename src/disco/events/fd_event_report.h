@@ -22,6 +22,16 @@
 #include "../../tango/mcache/fd_mcache.h"
 #include "../../tango/dcache/fd_dcache.h"
 
+/* Optional synchronous callback for contiguous events only.  Offline
+   reporters ignore gathered events.  NULL on production tiles. */
+struct fd_event_reporter;
+typedef struct fd_event_reporter fd_event_reporter_t;
+
+typedef void (* fd_event_emit_fn_t)( fd_event_reporter_t * r,
+                                     ulong                 type,
+                                     void const *          event,
+                                     ulong                 sz );
+
 struct fd_event_reporter {
   fd_frag_meta_t * mcache;  /* mcache of the event link (joined) */
   ulong            depth;   /* mcache depth */
@@ -38,9 +48,9 @@ struct fd_event_reporter {
   ulong            link_id;
   fd_sleep_wake_t  wake[ FD_SLEEP_BITS_CNT ];
   ulong            wake_cnt;
-};
 
-typedef struct fd_event_reporter fd_event_reporter_t;
+  fd_event_emit_fn_t emit_fn;
+};
 
 /* The thread-local reporter for the currently running tile, or NULL if the
    tile has no event link. */
@@ -101,6 +111,10 @@ fd_event_report_( ulong        type,
   if( FD_UNLIKELY( !r ) ) return; /* no event link / telemetry off */
 
   FD_TEST( type<=0xFFUL );
+  if( FD_UNLIKELY( r->emit_fn ) ) {
+    r->emit_fn( r, type, event, sz );
+    return;
+  }
   FD_TEST( sz<=r->mtu );
 
   ulong tspub = fd_frag_meta_ts_comp( fd_tickcount() );
@@ -121,6 +135,7 @@ fd_event_report_gather_( ulong                         type,
   if( FD_UNLIKELY( !r ) ) return; /* no event link / telemetry off */
 
   FD_TEST( type<=0xFFUL );
+  if( FD_UNLIKELY( r->emit_fn ) ) return; /* offline: contiguous events only */
   ulong sz = 0UL;
   for( ulong i=0UL; i<iov_cnt; i++ ) {
     FD_TEST( iov[ i ].sz<=r->mtu-sz );

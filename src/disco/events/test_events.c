@@ -3,6 +3,7 @@
    production serializer (which FD_TESTs that no push failed), and check
    the encoded size fits the modeled bound. */
 
+#define FD_EVENT_RUNTIME_ENCODE 1
 #include "fd_event_client.c" /* struct visibility; only id_reserve is exercised */
 
 #include "generated/fd_event_gen.h"
@@ -193,8 +194,19 @@ main( int     argc,
     ulong nonce_underfill = 10UL - varint64_sz( nonce );
     fd_event_serialize_by_type( c->type, circq, client, -1L, ULONG_MAX, ev_buf, c->ev_sz );
     ulong sz = 0UL;
-    FD_TEST( fd_circq_cursor_advance( circq, &sz ) );
-    FD_TEST( sz+nonce_underfill<=c->buf_max );
+    uchar const * msg = fd_circq_cursor_advance( circq, &sz );
+    FD_TEST( msg && sz+nonce_underfill<=c->buf_max );
+
+    /* The offline path must match the production wire format byte for byte
+       and skip non-runtime events, including block_completed. */
+    static uchar buf[ FD_EVENT_RUNTIME_BUF_MAX ];
+    ulong offline_sz = fd_event_runtime_encode_by_type( c->type, buf, nonce, ULONG_MAX, -1L, ULONG_MAX, ev_buf, c->ev_sz );
+    if( !strncmp( c->name, "runtime_", 8UL ) ) {
+      FD_TEST( offline_sz==sz && !memcmp( buf, msg, sz ) );
+    } else {
+      FD_TEST( !offline_sz );
+    }
+
     /* The largest chunk that carries this event has to stay under the
        server's cap. */
     ulong chunk_sz = FD_EVENT_CLIENT_ZSTD_BATCH+fd_pb_varint64_sz_max+sz+nonce_underfill;

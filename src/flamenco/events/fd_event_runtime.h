@@ -222,6 +222,11 @@ void
 fd_event_runtime_slot_diffs_init( void * mem,      /* bank_max*FD_EVENT_RUNTIME_SLOT_DIFFS_FOOTPRINT bytes, 8 aligned */
                                   ulong  bank_max );
 
+/* Detach this thread before freeing the caller-owned accumulator. */
+
+void
+fd_event_runtime_slot_diffs_fini( void );
+
 /* Reset the accumulator for a (new or recycled) bank index.  No-op
    when _init has not been called. */
 

@@ -1,7 +1,11 @@
+#define FD_EVENT_RUNTIME_ENCODE 1
 #include "fd_solfuzz.h"
 #include "fd_solfuzz_private.h"
 #include "fd_sol_compat.h"
 #include "../../capture/fd_solcap_writer.h"
+#include "../../events/fd_event_runtime.h"
+#include "../../../disco/events/generated/fd_event_gen.h"
+#include "../../../util/io/fd_io.h"
 #include "fd_gossip_harness.h"
 
 #include "generated/block.pb.h"
@@ -21,6 +25,35 @@
 
 static fd_wksp_t *           wksp   = NULL;
 static fd_solfuzz_runner_t * runner = NULL;
+
+static void
+write_all( int          fd,
+           void const * buf,
+           ulong        sz ) {
+  ulong written = 0UL;
+  int err = fd_io_write( fd, buf, sz, sz, &written );
+  if( FD_UNLIKELY( err || written!=sz ) )
+    FD_LOG_ERR(( "write($FD_EVENTS_PATH) failed (%i-%s)", err, fd_io_strerror( err ) ));
+}
+
+/* One synchronous stream of length-delimited StreamEventsRequest messages.
+   Only contiguous runtime events are encoded.  Nonce, event id and link
+   sequence coincide because the harness has a single producer. */
+static void
+sol_compat_write_event( fd_event_reporter_t * r,
+                        ulong                 type,
+                        void const *          event,
+                        ulong                 event_sz ) {
+  ulong sz = fd_event_runtime_encode_by_type( type, runner->events_buf, r->seq, r->seq,
+                                              fd_log_wallclock(), r->seq, event, event_sz );
+  if( !sz ) return;
+
+  uchar prefix[ fd_pb_varint64_sz_max ];
+  ulong prefix_sz = (ulong)( fd_pb_append_varint64( prefix, sz )-prefix );
+  write_all( runner->events_fd, prefix, prefix_sz );
+  write_all( runner->events_fd, runner->events_buf, sz );
+  r->seq++;
+}
 
 static fd_solfuzz_runner_t *
 sol_compat_setup_runner( fd_solfuzz_runner_options_t const * options ) {
@@ -44,6 +77,31 @@ sol_compat_setup_runner( fd_solfuzz_runner_options_t const * options ) {
     FD_TEST( runner->solcap );
   }
 
+  char const * events_path = getenv( "FD_EVENTS_PATH" );
+  if( events_path ) {
+    int fd = open( events_path, O_WRONLY | O_CREAT | O_TRUNC, 0644 );
+    if( FD_UNLIKELY( fd == -1 ) ) {
+      FD_LOG_ERR(( "open($FD_EVENTS_PATH=%s) failed (%i-%s)", events_path, errno, fd_io_strerror( errno ) ));
+    }
+    runner->events_fd = fd;
+    FD_LOG_NOTICE(( "Logging runtime events to %s", events_path ));
+
+    runner->events_buf = fd_wksp_alloc_laddr( runner->wksp, 1UL, FD_EVENT_RUNTIME_BUF_MAX, 1UL );
+    runner->events_reporter = fd_wksp_alloc_laddr( runner->wksp, alignof(fd_event_reporter_t), sizeof(fd_event_reporter_t), 1UL );
+    FD_TEST( runner->events_buf && runner->events_reporter );
+    fd_memset( runner->events_reporter, 0, sizeof(fd_event_reporter_t) );
+    runner->events_reporter->emit_fn = sol_compat_write_event;
+
+    ulong bank_max = runner->banks->max_total_banks;
+    void * slot_diffs = fd_wksp_alloc_laddr( runner->wksp, 8UL, bank_max * FD_EVENT_RUNTIME_SLOT_DIFFS_FOOTPRINT, 1UL );
+    FD_TEST( slot_diffs );
+    runner->events_slot_diffs = slot_diffs;
+    fd_event_runtime_slot_diffs_init( slot_diffs, bank_max );
+
+    runner->banks->report_runtime_diffs = 1;
+    fd_event_tl = runner->events_reporter;
+  }
+
   return runner;
 }
 
@@ -57,6 +115,14 @@ sol_compat_cleanup_runner( fd_solfuzz_runner_t * runner ) {
       close( (int)(ulong)runner->solcap_file );
       runner->solcap_file = NULL;
     }
+  }
+  if( runner->events_reporter ) {
+    fd_event_tl = NULL;
+    fd_event_runtime_slot_diffs_fini();
+    fd_wksp_free_laddr( runner->events_reporter );
+    fd_wksp_free_laddr( runner->events_buf );
+    fd_wksp_free_laddr( runner->events_slot_diffs );
+    close( runner->events_fd );
   }
   fd_solfuzz_runner_delete( runner );
 }

@@ -514,6 +514,12 @@ fd_event_runtime_slot_diffs_init( void * mem,
   fd_event_runtime_slot_diffs_max = bank_max;
 }
 
+void
+fd_event_runtime_slot_diffs_fini( void ) {
+  fd_event_runtime_slot_diffs_mem = NULL;
+  fd_event_runtime_slot_diffs_max = 0UL;
+}
+
 static inline fd_event_runtime_slot_diffs_t *
 fd_event_runtime_slot_diffs_at( ulong bank_idx ) {
   if( FD_UNLIKELY( !fd_event_runtime_slot_diffs_mem || bank_idx>=fd_event_runtime_slot_diffs_max ) ) return NULL;
