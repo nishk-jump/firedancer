@@ -25,8 +25,9 @@
 
 /* proc_start_time reads /proc/<pid>/stat field 22 (starttime, in
    clock ticks since boot).  Returns 0 on failure (0 is not a valid
-   start time for any process we care about).  The comm field can
-   contain spaces and parens, so parse from the last ')'. */
+   start time for any process we care about) or if the process has
+   exited but was not reaped yet.  The comm field can contain spaces and
+   parens, so parse from the last ')'. */
 
 static ulong
 proc_start_time( ulong pid ) {
@@ -45,8 +46,10 @@ proc_start_time( ulong pid ) {
   if( FD_UNLIKELY( !p ) ) return 0UL;
 
   /* fields 3 (state) through 21 follow ')', starttime is field 22 */
+  char  state;
   ulong start_time = 0UL;
-  if( FD_UNLIKELY( 1!=sscanf( p+1UL, " %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %lu", &start_time ) ) ) return 0UL;
+  if( FD_UNLIKELY( 2!=sscanf( p+1UL, " %c %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %lu", &state, &start_time ) ) ) return 0UL;
+  if( FD_UNLIKELY( state=='Z' ) ) return 0UL;
   return start_time;
 }
 

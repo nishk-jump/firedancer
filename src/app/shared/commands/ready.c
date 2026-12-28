@@ -11,10 +11,39 @@ ready_cmd_args( int *    pargc,
   args->ready.ready_slot = fd_env_strip_cmdline_ulong( pargc, pargv, "--ready-slot", NULL, 0UL );
 }
 
+/* check_live errs if the validator has exited.  With --config, this
+   command may be started before the validator has written its bootinfo.
+   Until then info is zero, and a bootinfo matching stale (left behind
+   by a previous run) is ignored. */
+
+static void
+check_live( char const *          path,
+            fd_bootinfo_t *       info,
+            fd_bootinfo_t const * stale ) {
+  if( FD_UNLIKELY( !info->pid ) ) {
+    fd_bootinfo_t cur;
+    if( FD_UNLIKELY( -1==fd_bootinfo_path_read( path, &cur ) ) ) return;
+    if( FD_UNLIKELY( cur.pid==stale->pid && cur.pid_start_time==stale->pid_start_time ) ) return;
+    *info = cur;
+  }
+  if( FD_UNLIKELY( !fd_bootinfo_live( info ) ) ) FD_LOG_ERR(( "validator (pid %lu) exited before it was ready", info->pid ));
+}
+
 void
 ready_cmd_fn( args_t *   args,
               config_t * config ) {
   fd_bootinfo_adopt( config );
+
+  char path[ PATH_MAX ];
+  FD_TEST( fd_cstr_printf_check( path, sizeof(path), NULL, "%s/%s.bootinfo", config->hugetlbfs.mount_path, config->name ) );
+
+  /* boot_timestamp_nanos is zero if adopt found no live validator */
+  fd_bootinfo_t info  = {0};
+  fd_bootinfo_t stale = {0};
+  if( FD_UNLIKELY( !config->boot_timestamp_nanos && ( -1==fd_bootinfo_path_read( path, &stale ) || fd_bootinfo_live( &stale ) ) ) )
+    fd_memset( &stale, 0, sizeof(stale) );
+  check_live( path, &info, &stale );
+
   ulong wksp_id = fd_topo_find_wksp( &config->topo, "metric_in" );
   FD_TEST( wksp_id!=ULONG_MAX );
 
@@ -39,6 +68,9 @@ ready_cmd_fn( args_t *   args,
         FD_LOG_NOTICE(( "waiting for tile %s%s:%lu%s to be ready", fd_log_style_bold(), tile->name, tile->kind_id, fd_log_style_normal() ));
         printed = 1;
       }
+
+      check_live( path, &info, &stale );
+      fd_log_sleep( (long)10e6 );
     } while(1);
   }
 
@@ -61,6 +93,9 @@ ready_cmd_fn( args_t *   args,
         FD_LOG_NOTICE(( "waiting for reset slot to reach %lu %s(currently %lu)%s", args->ready.ready_slot, fd_log_style_dim(), reset_slot, fd_log_style_normal() ));
         printed = 1;
       }
+
+      check_live( path, &info, &stale );
+      fd_log_sleep( (long)10e6 );
     } while(1);
   }
 
